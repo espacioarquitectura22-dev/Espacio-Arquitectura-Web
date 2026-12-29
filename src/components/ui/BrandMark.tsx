@@ -1,5 +1,5 @@
-export const EA_LOGO_DARK = '/assets/aistudio/image_3c2fe2f2.png';
-export const EA_ISOTIPO_LIGHT = '/assets/aistudio/image_93f1cb4e.png';
+export const EA_LOGO_DARK = `${import.meta.env.BASE_URL}assets/aistudio/image_3c2fe2f2.png`;
+export const EA_ISOTIPO_LIGHT = `${import.meta.env.BASE_URL}assets/aistudio/image_93f1cb4e.png`;
 
 /**
  * Muestra el isotipo oficial EA adaptándose limpiamente a modo claro y oscuro

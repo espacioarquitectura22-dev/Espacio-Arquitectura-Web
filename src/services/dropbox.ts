@@ -36,7 +36,8 @@ export function getDropboxAppKey(): string {
 }
 
 export function getDropboxRedirectUri(): string {
-  return `${window.location.origin}/auth-callback.html`;
+  const base = import.meta.env.BASE_URL || '/';
+  return `${window.location.origin}${base}auth-callback.html`;
 }
 
 export function getDropboxToken(): string | null {
