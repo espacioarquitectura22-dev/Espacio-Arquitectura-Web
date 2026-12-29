@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Dropbox OAuth · EA Espacio Arquitectura</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        font-family: system-ui, -apple-system, sans-serif;
+        background: #111111;
+        color: #f2f0eb;
+        text-align: center;
+        padding: 24px;
+      }
+      .card {
+        max-width: 380px;
+        border: 1px solid #2e2c28;
+        background: #1b1b1b;
+        padding: 28px;
+      }
+      h1 {
+        font-size: 16px;
+        font-weight: 600;
+        margin: 0 0 8px;
+      }
+      p {
+        font-size: 13px;
+        color: #a6a096;
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1 id="status-title">Completando conexión con Dropbox…</h1>
+      <p id="status-desc">Esta ventana se cerrará automáticamente.</p>
+    </div>
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search);
+        var error = params.get('error');
+        var errorDesc = params.get('error_description');
+        var code = params.get('code');
+        var state = params.get('state');
+        var titleEl = document.getElementById('status-title');
+        var descEl = document.getElementById('status-desc');
+
+        var payload;
+        if (error) {
+          payload = {
+            type: 'OAUTH_AUTH_ERROR',
+            error: errorDesc || error || 'Autorización denegada por Dropbox.'
+          };
+          titleEl.textContent = 'Conexión cancelada';
+          descEl.textContent = payload.error;
+        } else if (code && state) {
+          payload = {
+            type: 'OAUTH_PKCE_CODE',
+            code: code,
+            state: state
+          };
+          titleEl.textContent = 'Autorización recibida';
+        } else {
+          payload = {
+            type: 'OAUTH_AUTH_ERROR',
+            error: 'No se recibió código de autorización válido.'
+          };
+          titleEl.textContent = 'Error de respuesta';
+          descEl.textContent = payload.error;
+        }
+
+        if (window.opener && !window.opener.closed) {
+          window.opener.postMessage(payload, window.location.origin);
+          setTimeout(function () {
+            window.close();
+          }, 250);
+        } else {
+          descEl.textContent = 'Puedes cerrar esta ventana y regresar al panel.';
+        }
+      })();
+    </script>
+  </body>
+</html>

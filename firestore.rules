@@ -1,0 +1,241 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function callerEmail() {
+      return isSignedIn() ? request.auth.token.email.lower() : '';
+    }
+
+    function isRootAdmin() {
+      return callerEmail() in [
+        'giovanniangeliturralde@gmail.com',
+        'espacioarquitectura22@gmail.com'
+      ];
+    }
+
+    function hasAuthUser() {
+      return exists(/databases/$(database)/documents/authorized_users/$(callerEmail()));
+    }
+
+    function authUserData() {
+      return get(/databases/$(database)/documents/authorized_users/$(callerEmail())).data;
+    }
+
+    function isAuthorized() {
+      return isRootAdmin() || (hasAuthUser() && authUserData().active == true);
+    }
+
+    function isAdmin() {
+      return isRootAdmin() || (
+        isAuthorized() && (
+          authUserData().roleId in ['ADMIN_PRINCIPAL', 'ADMIN_GENERAL', 'ADMINISTRADOR'] ||
+          (
+            exists(/databases/$(database)/documents/roles/$(authUserData().roleId)) &&
+            get(/databases/$(database)/documents/roles/$(authUserData().roleId)).data.canAdmin == true
+          )
+        )
+      );
+    }
+
+    function inVisibleEmails() {
+      return callerEmail() in resource.data.visibleToEmails;
+    }
+
+    // Configuración global de la empresa
+    match /system_config/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // Catálogo dinámico de roles
+    match /roles/{roleId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdmin();
+      allow delete: if isAdmin() && roleId != 'ADMIN_PRINCIPAL';
+    }
+
+    // Directorio de usuarios autorizados
+    match /authorized_users/{emailId} {
+      allow get: if isSignedIn() && (emailId == callerEmail() || isAdmin());
+      allow list: if isAdmin();
+      allow write: if isAdmin();
+    }
+
+    // Contactos corporativos sincronizados para Chat y llamadas
+    match /team_contacts/{emailId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow write: if isAdmin();
+    }
+
+    // Solicitudes de acceso
+    match /access_requests/{emailId} {
+      allow get: if isSignedIn() && (emailId == callerEmail() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isSignedIn() && emailId == callerEmail();
+      allow update, delete: if isAdmin();
+    }
+
+    // Proyectos y obras
+    match /projects/{projectId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow write: if isAdmin();
+    }
+
+    // Galería fotográfica (miniatura <= 260,000 chars, folderPath <= 120 chars)
+    match /project_photos/{photoId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create, update: if isAuthorized()
+        && (!('thumbnailBase64' in request.resource.data) || request.resource.data.thumbnailBase64.size() <= 260000)
+        && (!('folderPath' in request.resource.data) || request.resource.data.folderPath.size() <= 120);
+      allow delete: if isAdmin();
+    }
+
+    // Requisiciones y subcolección de entregas
+    match /requisitions/{reqId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create: if isAuthorized();
+      allow update: if isAuthorized()
+        && request.resource.data.folio == resource.data.folio
+        && request.resource.data.requesterUid == resource.data.requesterUid
+        && request.resource.data.requesterEmail == resource.data.requesterEmail;
+      allow delete: if false;
+
+      match /deliveries/{deliveryId} {
+        allow read, create: if isAuthorized();
+        allow update, delete: if isAdmin();
+      }
+    }
+
+    // Compras y comprobantes
+    match /purchases/{purchaseId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create, update: if isAuthorized();
+      allow delete: if false;
+    }
+
+    // Cuentas por pagar
+    match /accounts_payable/{payableId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create: if isAdmin();
+      allow update: if isAdmin()
+        && request.resource.data.paidAmountMxn >= resource.data.paidAmountMxn;
+      allow delete: if false;
+    }
+
+    // Personal, asistencia y nómina
+    match /workers/{workerId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow write: if isAdmin();
+    }
+
+    match /attendance_records/{recordId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create, update: if isAuthorized();
+      allow delete: if isAdmin();
+    }
+
+    match /payroll_records/{recordId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create, update: if isAdmin()
+        && (!('otherDeductionsMxn' in request.resource.data) || (request.resource.data.otherDeductionsMxn >= 0 && request.resource.data.otherDeductionsMxn <= 1000000))
+        && (!('discountNotes' in request.resource.data) || request.resource.data.discountNotes.size() <= 500);
+      allow delete: if false;
+    }
+
+    // Inventario y movimientos inmutables
+    match /inventory_items/{itemId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create, update: if isAuthorized();
+      allow delete: if isAdmin();
+    }
+
+    match /inventory_movements/{movId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create: if isAuthorized();
+      allow update, delete: if false;
+    }
+
+    // Avances de obra
+    match /progress_activities/{activityId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create, update: if isAuthorized();
+      allow delete: if isAdmin();
+    }
+
+    match /progress_logs/{logId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create: if isAuthorized();
+      allow update, delete: if false;
+    }
+
+    // Pendientes y notificaciones
+    match /tasks/{taskId} {
+      allow read: if isAuthorized() && (
+        isAdmin() ||
+        (resource.data.privateAdminOnly != true && inVisibleEmails())
+      );
+      allow create, update: if isAuthorized();
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notifId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    // Clientes (solo admins) y Proveedores
+    match /clients/{clientId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /suppliers/{supplierId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create, update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Centro documental (enlaces a Dropbox)
+    match /project_documents/{docId} {
+      allow read: if isAuthorized() && (isAdmin() || inVisibleEmails());
+      allow create, update: if isAuthorized();
+      allow delete: if isAdmin();
+    }
+
+    // Chat privado cifrado AES-256-GCM (cero texto plano, solo los 2 participantes)
+    match /private_messages/{msgId} {
+      allow read: if isAuthorized() && callerEmail() in resource.data.participantEmails;
+      allow create: if isAuthorized()
+        && request.resource.data.senderUid == request.auth.uid
+        && request.resource.data.senderEmail == callerEmail()
+        && callerEmail() in request.resource.data.participantEmails
+        && request.resource.data.participantEmails.size() == 2
+        && request.resource.data.keyVersion == 1
+        && !('text' in request.resource.data)
+        && !('message' in request.resource.data);
+      allow update, delete: if false;
+    }
+
+    // Auditoría inmutable
+    match /audit_logs/{logId} {
+      allow read: if isAdmin() || (isAuthorized() && inVisibleEmails());
+      allow create: if isAuthorized();
+      allow update, delete: if false;
+    }
+
+    // Contadores atómicos de folios
+    match /requisition_counters/{docId} { allow read, write: if isAuthorized(); }
+    match /purchase_counters/{docId}    { allow read, write: if isAuthorized(); }
+    match /payable_counters/{docId}     { allow read, write: if isAuthorized(); }
+    match /inventory_counters/{docId}   { allow read, write: if isAuthorized(); }
+    match /progress_counters/{docId}    { allow read, write: if isAuthorized(); }
+    match /task_counters/{docId}        { allow read, write: if isAuthorized(); }
+  }
+}

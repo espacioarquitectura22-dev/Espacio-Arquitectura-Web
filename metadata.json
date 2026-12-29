@@ -1,0 +1,6 @@
+{
+  "name": "EA · Espacio Arquitectura Admin",
+  "description": "Panel web administrativo editorial para gestionar en tiempo real la plataforma móvil EA v2.0.0 en Firebase Spark y Dropbox gratuito.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
