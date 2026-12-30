@@ -21,8 +21,9 @@ import {
 import {
   buildProjectFolderPath,
   DROPBOX_DOCUMENT_MAP,
+  dropboxEnsureFolder,
   dropboxUploadAndShare,
-  getDropboxToken,
+  isDropboxConnected,
 } from '@/src/services/dropbox';
 import {
   EmptyState,
@@ -115,11 +116,15 @@ export function DocumentsModule() {
       let fileName = form.title.trim();
 
       if (file) {
-        if (!getDropboxToken()) {
+        if (!isDropboxConnected()) {
           throw new Error('Conecta tu cuenta de Dropbox para subir documentos pesados.');
         }
-        const subfolder = DROPBOX_DOCUMENT_MAP[form.category] || '08_Administracion';
-        const folderPath = buildProjectFolderPath(proj?.code || 'OFICINA', proj?.name || 'General', subfolder);
+        const subfolder = DROPBOX_DOCUMENT_MAP[form.category] || '05_Planos_y_Documentos';
+        const baseFolder =
+          proj?.dropboxPath ||
+          buildProjectFolderPath(proj?.code || 'OFICINA', proj?.name || 'General');
+        const folderPath = `${baseFolder}/${subfolder}`.slice(0, 140);
+        await dropboxEnsureFolder(folderPath);
         const targetPath = `${folderPath}/${Date.now()}_${file.name.replace(/\s+/g, '_')}`;
         const up = await dropboxUploadAndShare(targetPath, file, 'add');
         dropboxUrl = up.url;

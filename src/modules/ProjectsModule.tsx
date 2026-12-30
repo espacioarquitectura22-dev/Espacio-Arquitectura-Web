@@ -30,8 +30,10 @@ import {
 import { compressImageToBase64, estimateBase64Kb } from '@/src/services/imageUtils';
 import {
   buildProjectFolderPath,
+  dropboxEnsureFolder,
   dropboxUploadAndShare,
-  getDropboxToken,
+  ensureProjectFolders,
+  isDropboxConnected,
 } from '@/src/services/dropbox';
 import {
   EmptyState,
@@ -69,6 +71,7 @@ const EMPTY_PROJECT: Omit<ProjectDoc, 'id' | 'visibleToEmails'> = {
   plannedProgress: 0,
   realProgress: 0,
   coverPhotoBase64: '',
+  dropboxPath: '',
   memberEmails: [],
 };
 
@@ -180,6 +183,7 @@ export function ProjectsModule() {
       plannedProgress: Number(p.plannedProgress || 0),
       realProgress: Number(p.realProgress || 0),
       coverPhotoBase64: p.coverPhotoBase64 || '',
+      dropboxPath: p.dropboxPath || '',
       memberEmails: p.memberEmails || [],
     });
     setMemberEmailsText((p.memberEmails || []).join(', '));
@@ -212,9 +216,20 @@ export function ProjectsModule() {
       );
       const visibleToEmails = mergeAdminEmails([...memberEmails, email]);
 
+      const cleanCode = form.code.trim().toUpperCase();
+      const cleanName = form.name.trim();
+      let dropboxPath = form.dropboxPath || '';
+      if ((!editingId || !dropboxPath) && isDropboxConnected()) {
+        try {
+          dropboxPath = await ensureProjectFolders(cleanCode, cleanName);
+        } catch (dbxErr) {
+          toast(`Obra guardada, pero no se pudieron crear carpetas en Dropbox: ${extractFirestoreError(dbxErr)}`, 'info');
+        }
+      }
+
       const payload = stripUndefined({
-        code: form.code.trim().toUpperCase(),
-        name: form.name.trim(),
+        code: cleanCode,
+        name: cleanName,
         client: form.client.trim(),
         location: form.location.trim(),
         sector: form.sector,
@@ -228,6 +243,7 @@ export function ProjectsModule() {
         plannedProgress: Math.min(100, Math.max(0, Number(form.plannedProgress || 0))),
         realProgress: Math.min(100, Math.max(0, Number(form.realProgress || 0))),
         ...(form.coverPhotoBase64 ? { coverPhotoBase64: form.coverPhotoBase64 } : {}),
+        ...(dropboxPath ? { dropboxPath } : {}),
         memberEmails,
         visibleToEmails,
         ...(editingId ? {} : { createdAt: serverTimestamp() }),
@@ -292,14 +308,14 @@ export function ProjectsModule() {
     setUploadingPhoto(true);
     try {
       const thumbnailBase64 = await compressImageToBase64(file, 0.65);
-      const folderPath = buildProjectFolderPath(
-        galleryProject.code,
-        galleryProject.name,
-        '06_Galeria',
-      );
+      const baseFolder =
+        galleryProject.dropboxPath ||
+        buildProjectFolderPath(galleryProject.code, galleryProject.name);
+      const folderPath = `${baseFolder}/03_Avances_y_Fotos`.slice(0, 120);
       let dropboxUrl = '';
       let dropboxPath = '';
-      if (getDropboxToken()) {
+      if (isDropboxConnected()) {
+        await dropboxEnsureFolder(folderPath);
         const up = await dropboxUploadAndShare(
           `${folderPath}/${Date.now()}_${file.name.replace(/\s+/g, '_')}`,
           file,
@@ -674,6 +690,12 @@ export function ProjectsModule() {
               onChange={(e) => setForm({ ...form, description: e.target.value })}
             />
           </div>
+
+          {form.dropboxPath && (
+            <div className="text-[11px] font-mono text-[#666666] dark:text-[#A3A3A3] bg-[#F7F7F7] dark:bg-[#141414] border border-[#E5E5E5] dark:border-[#2A2A2A] px-3 py-2 break-all">
+              Dropbox: {form.dropboxPath}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className="ea-btn-secondary">

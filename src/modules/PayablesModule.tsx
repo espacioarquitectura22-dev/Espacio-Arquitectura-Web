@@ -13,7 +13,7 @@ import {
   type DocumentData,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { Plus, Wallet, Ban } from 'lucide-react';
+import { Plus, Wallet, Ban, Paperclip } from 'lucide-react';
 import { useAuth } from '@/src/context/AuthContext';
 import { useToast } from '@/src/context/ToastContext';
 import { getDb } from '@/src/services/firebase';
@@ -28,6 +28,8 @@ import {
   stripUndefined,
   todayIso,
 } from '@/src/services/firestoreHelpers';
+import { buildSafeMonthFolder, DROPBOX_ROOT } from '@/src/services/dropbox';
+import { AttachmentsPanel } from '@/src/components/ui/AttachmentsPanel';
 import {
   EmptyState,
   ErrorBanner,
@@ -40,6 +42,7 @@ import {
 } from '@/src/components/ui/Primitives';
 import type {
   AccountPayableDoc,
+  DropboxAttachment,
   PayablePayment,
   PaymentMethod,
   ProjectDoc,
@@ -76,6 +79,11 @@ export function PayablesModule() {
   const [payDate, setPayDate] = useState(todayIso());
   const [payMethod, setPayMethod] = useState<PaymentMethod>('Transferencia');
   const [payRef, setPayRef] = useState('');
+  const [payAttachments, setPayAttachments] = useState<DropboxAttachment[]>([]);
+
+  const [attachTarget, setAttachTarget] = useState<AccountPayableDoc | null>(null);
+  const [attachDraft, setAttachDraft] = useState<DropboxAttachment[]>([]);
+  const [savingAttach, setSavingAttach] = useState(false);
 
   const [cancelTarget, setCancelTarget] = useState<AccountPayableDoc | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -214,6 +222,7 @@ export function PayablesModule() {
           payments: nextPayments,
           paidAmountMxn: nextPaid,
           status: nextStatus,
+          attachments: payAttachments,
           updatedAt: serverTimestamp(),
         },
         { merge: true },
@@ -232,10 +241,35 @@ export function PayablesModule() {
       setPaymentTarget(null);
       setPayAmount(0);
       setPayRef('');
+      setPayAttachments([]);
       toast(`Abono registrado. Nuevo estatus: ${nextStatus}.`, 'success');
       await fetchData('force');
     } catch (err) {
       toast(extractFirestoreError(err), 'error');
+    }
+  };
+
+  const handleSaveAttachments = async () => {
+    if (!attachTarget) return;
+    setSavingAttach(true);
+    try {
+      await setDoc(
+        doc(getDb(), 'accounts_payable', attachTarget.id),
+        {
+          attachments: attachDraft,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true },
+      );
+      trackWrite(1);
+      invalidateCache(CACHE_KEY);
+      setAttachTarget(null);
+      toast('Adjuntos actualizados.', 'success');
+      await fetchData('force');
+    } catch (err) {
+      toast(extractFirestoreError(err), 'error');
+    } finally {
+      setSavingAttach(false);
     }
   };
 
@@ -351,6 +385,20 @@ export function PayablesModule() {
                         <StatusText label={cxp.status} tone={statusToneFor(cxp.status)} />
                       </td>
                       <td className="ea-td text-right whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAttachTarget(cxp);
+                            setAttachDraft(cxp.attachments || []);
+                          }}
+                          className="ea-btn-secondary !px-2 !py-1.5 mr-1 inline-flex items-center gap-1"
+                          title="Adjuntos en Dropbox"
+                        >
+                          <Paperclip className="w-3.5 h-3.5" />
+                          {(cxp.attachments?.length || 0) > 0 && (
+                            <span className="font-mono text-[10px]">{cxp.attachments?.length}</span>
+                          )}
+                        </button>
                         {cxp.status !== 'LIQUIDADO' && cxp.status !== 'CANCELADA' && (
                           <>
                             <button
@@ -359,6 +407,7 @@ export function PayablesModule() {
                                 setPaymentTarget(cxp);
                                 setPayAmount(balance);
                                 setPayDate(todayIso());
+                                setPayAttachments(cxp.attachments || []);
                               }}
                               className="ea-btn-accent !px-2.5 !py-1.5 mr-1"
                             >
@@ -539,6 +588,15 @@ export function PayablesModule() {
             </div>
           )}
 
+          <AttachmentsPanel
+            label="Comprobantes de pago / facturas (PDF, XML, imágenes, Excel)"
+            folderPath={`${DROPBOX_ROOT}/02_Compras_y_Facturas/Cuentas_por_Pagar/${buildSafeMonthFolder()}`}
+            uploadedByEmail={email}
+            prefix={paymentTarget?.folio}
+            attachments={payAttachments}
+            onChange={setPayAttachments}
+          />
+
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setPaymentTarget(null)} className="ea-btn-secondary">
               Cancelar
@@ -573,6 +631,38 @@ export function PayablesModule() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(attachTarget)}
+        title={`Adjuntos · ${attachTarget?.folio || ''}`}
+        subtitle={`${attachTarget?.supplierName || ''} · ${attachTarget?.concept || ''}`}
+        onClose={() => setAttachTarget(null)}
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          <AttachmentsPanel
+            label="Archivos en Dropbox"
+            folderPath={`${DROPBOX_ROOT}/02_Compras_y_Facturas/Cuentas_por_Pagar/${buildSafeMonthFolder()}`}
+            uploadedByEmail={email}
+            prefix={attachTarget?.folio}
+            attachments={attachDraft}
+            onChange={setAttachDraft}
+          />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setAttachTarget(null)} className="ea-btn-secondary">
+              Cerrar
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAttachments}
+              disabled={savingAttach}
+              className="ea-btn-primary"
+            >
+              {savingAttach ? 'Guardando…' : 'Guardar adjuntos'}
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

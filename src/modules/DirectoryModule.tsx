@@ -10,7 +10,7 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { Plus, Edit3 } from 'lucide-react';
+import { Plus, Edit3, Paperclip } from 'lucide-react';
 import { useAuth } from '@/src/context/AuthContext';
 import { useToast } from '@/src/context/ToastContext';
 import { getDb } from '@/src/services/firebase';
@@ -21,6 +21,12 @@ import {
   stripUndefined,
 } from '@/src/services/firestoreHelpers';
 import {
+  buildEntityFolderPath,
+  isDropboxConnected,
+  uploadDropboxAttachment,
+} from '@/src/services/dropbox';
+import { AttachmentsPanel } from '@/src/components/ui/AttachmentsPanel';
+import {
   EmptyState,
   ErrorBanner,
   LoadingRows,
@@ -28,7 +34,7 @@ import {
   ModuleHeader,
   SegmentedTabs,
 } from '@/src/components/ui/Primitives';
-import type { ClientDoc, SupplierDoc } from '@/src/types/ea';
+import type { ClientDoc, DropboxAttachment, SupplierDoc } from '@/src/types/ea';
 
 export function DirectoryModule() {
   const { email } = useAuth();
@@ -50,6 +56,8 @@ export function DirectoryModule() {
     address: '',
     notes: '',
   });
+  const [clientAttachments, setClientAttachments] = useState<DropboxAttachment[]>([]);
+  const [clientPendingFiles, setClientPendingFiles] = useState<File[]>([]);
 
   const [supplierModal, setSupplierModal] = useState(false);
   const [editingSupplier, setEditingSupplier] = useState<SupplierDoc | null>(null);
@@ -64,6 +72,8 @@ export function DirectoryModule() {
     paymentTerms: '',
     notes: '',
   });
+  const [supplierAttachments, setSupplierAttachments] = useState<DropboxAttachment[]>([]);
+  const [supplierPendingFiles, setSupplierPendingFiles] = useState<File[]>([]);
 
   const loadAll = useCallback(async () => {
     if (!email) return;
@@ -105,9 +115,21 @@ export function DirectoryModule() {
     e.preventDefault();
     try {
       const db = getDb();
+      const nextAtts = [...clientAttachments];
+      if (!editingClient && clientPendingFiles.length > 0) {
+        if (isDropboxConnected()) {
+          const folder = buildEntityFolderPath('03_Clientes', cForm.name.trim() || 'Cliente');
+          for (const file of clientPendingFiles) {
+            nextAtts.push(await uploadDropboxAttachment(folder, file, email));
+          }
+        } else {
+          toast('Cliente guardado sin adjuntos porque Dropbox no está conectado.', 'info');
+        }
+      }
       const payload = stripUndefined({
         ...cForm,
         rfc: cForm.rfc.trim().toUpperCase(),
+        ...(editingClient || nextAtts.length > 0 ? { attachments: nextAtts } : {}),
         adminAccessEmails: mergeAdminEmails([email]),
         ...(editingClient ? {} : { createdAt: serverTimestamp() }),
         updatedAt: serverTimestamp(),
@@ -118,6 +140,7 @@ export function DirectoryModule() {
         await addDoc(collection(db, 'clients'), payload);
       }
       trackWrite(1);
+      setClientPendingFiles([]);
       setClientModal(false);
       toast('Cliente guardado.', 'success');
       await loadAll();
@@ -130,10 +153,22 @@ export function DirectoryModule() {
     e.preventDefault();
     try {
       const db = getDb();
+      const nextAtts = [...supplierAttachments];
+      if (!editingSupplier && supplierPendingFiles.length > 0) {
+        if (isDropboxConnected()) {
+          const folder = buildEntityFolderPath('04_Proveedores', sForm.name.trim() || 'Proveedor');
+          for (const file of supplierPendingFiles) {
+            nextAtts.push(await uploadDropboxAttachment(folder, file, email));
+          }
+        } else {
+          toast('Proveedor guardado sin adjuntos porque Dropbox no está conectado.', 'info');
+        }
+      }
       const payload = stripUndefined({
         ...sForm,
         rfc: sForm.rfc.trim().toUpperCase(),
         creditDays: Math.max(0, Number(sForm.creditDays || 0)),
+        ...(editingSupplier || nextAtts.length > 0 ? { attachments: nextAtts } : {}),
         visibleToEmails: mergeAdminEmails([email]),
         ...(editingSupplier ? {} : { createdAt: serverTimestamp() }),
         updatedAt: serverTimestamp(),
@@ -144,6 +179,7 @@ export function DirectoryModule() {
         await addDoc(collection(db, 'suppliers'), payload);
       }
       trackWrite(1);
+      setSupplierPendingFiles([]);
       setSupplierModal(false);
       toast('Proveedor guardado.', 'success');
       await loadAll();
@@ -166,6 +202,8 @@ export function DirectoryModule() {
               onClick={() => {
                 setEditingClient(null);
                 setCForm({ name: '', company: '', email: '', phone: '', rfc: '', address: '', notes: '' });
+                setClientAttachments([]);
+                setClientPendingFiles([]);
                 setClientModal(true);
               }}
               className="ea-btn-primary"
@@ -189,6 +227,8 @@ export function DirectoryModule() {
                   paymentTerms: '',
                   notes: '',
                 });
+                setSupplierAttachments([]);
+                setSupplierPendingFiles([]);
                 setSupplierModal(true);
               }}
               className="ea-btn-primary"
@@ -231,7 +271,17 @@ export function DirectoryModule() {
               <tbody>
                 {clients.map((c) => (
                   <tr key={c.id}>
-                    <td className="ea-td font-semibold">{c.name}</td>
+                    <td className="ea-td font-semibold">
+                      <span className="inline-flex items-center gap-1.5">
+                        {c.name}
+                        {(c.attachments?.length || 0) > 0 && (
+                          <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-normal text-[#666666] dark:text-[#A3A3A3]">
+                            <Paperclip className="w-3 h-3" />
+                            {c.attachments?.length}
+                          </span>
+                        )}
+                      </span>
+                    </td>
                     <td className="ea-td">{c.company || '—'}</td>
                     <td className="ea-td text-[11px] font-mono">
                       <div>{c.email || '—'}</div>
@@ -252,6 +302,8 @@ export function DirectoryModule() {
                             address: c.address || '',
                             notes: c.notes || '',
                           });
+                          setClientAttachments(c.attachments || []);
+                          setClientPendingFiles([]);
                           setClientModal(true);
                         }}
                         className="ea-btn-secondary !px-2.5 !py-1.5"
@@ -282,7 +334,17 @@ export function DirectoryModule() {
             <tbody>
               {suppliers.map((s) => (
                 <tr key={s.id}>
-                  <td className="ea-td font-semibold">{s.name}</td>
+                  <td className="ea-td font-semibold">
+                    <span className="inline-flex items-center gap-1.5">
+                      {s.name}
+                      {(s.attachments?.length || 0) > 0 && (
+                        <span className="inline-flex items-center gap-0.5 font-mono text-[10px] font-normal text-[#666666] dark:text-[#A3A3A3]">
+                          <Paperclip className="w-3 h-3" />
+                          {s.attachments?.length}
+                        </span>
+                      )}
+                    </span>
+                  </td>
                   <td className="ea-td">{s.specialty}</td>
                   <td className="ea-td text-[11px] font-mono">
                     <div>{s.contactName || '—'}</div>
@@ -307,6 +369,8 @@ export function DirectoryModule() {
                           paymentTerms: s.paymentTerms || '',
                           notes: s.notes || '',
                         });
+                        setSupplierAttachments(s.attachments || []);
+                        setSupplierPendingFiles([]);
                         setSupplierModal(true);
                       }}
                       className="ea-btn-secondary !px-2.5 !py-1.5"
@@ -331,6 +395,16 @@ export function DirectoryModule() {
             <div><label className="ea-label">RFC</label><input className="ea-input font-mono uppercase" value={cForm.rfc} onChange={(e) => setCForm({ ...cForm, rfc: e.target.value })} /></div>
             <div><label className="ea-label">Dirección</label><input className="ea-input" value={cForm.address} onChange={(e) => setCForm({ ...cForm, address: e.target.value })} /></div>
           </div>
+          <AttachmentsPanel
+            label="Documentos del cliente (constancia fiscal, contratos, PDF, fotos, XML, Excel)"
+            folderPath={buildEntityFolderPath('03_Clientes', cForm.name || 'Cliente')}
+            uploadedByEmail={email}
+            attachments={clientAttachments}
+            onChange={setClientAttachments}
+            deferUpload={!editingClient}
+            pendingFiles={clientPendingFiles}
+            onPendingFilesChange={setClientPendingFiles}
+          />
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setClientModal(false)} className="ea-btn-secondary">Cancelar</button>
             <button type="submit" className="ea-btn-primary">Guardar cliente</button>
@@ -348,6 +422,16 @@ export function DirectoryModule() {
             <div><label className="ea-label">RFC</label><input className="ea-input font-mono uppercase" value={sForm.rfc} onChange={(e) => setSForm({ ...sForm, rfc: e.target.value })} /></div>
             <div><label className="ea-label">Días de crédito</label><input type="number" min={0} className="ea-input font-mono" value={sForm.creditDays} onChange={(e) => setSForm({ ...sForm, creditDays: Number(e.target.value) })} /></div>
           </div>
+          <AttachmentsPanel
+            label="Documentos del proveedor (constancia fiscal, carátula bancaria, PDF, XML, Excel)"
+            folderPath={buildEntityFolderPath('04_Proveedores', sForm.name || 'Proveedor')}
+            uploadedByEmail={email}
+            attachments={supplierAttachments}
+            onChange={setSupplierAttachments}
+            deferUpload={!editingSupplier}
+            pendingFiles={supplierPendingFiles}
+            onPendingFilesChange={setSupplierPendingFiles}
+          />
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setSupplierModal(false)} className="ea-btn-secondary">Cancelar</button>
             <button type="submit" className="ea-btn-primary">Guardar proveedor</button>

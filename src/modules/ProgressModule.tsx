@@ -26,8 +26,9 @@ import {
 import { compressImageToBase64 } from '@/src/services/imageUtils';
 import {
   buildProjectFolderPath,
+  dropboxEnsureFolder,
   dropboxUploadAndShare,
-  getDropboxToken,
+  isDropboxConnected,
 } from '@/src/services/dropbox';
 import {
   EmptyState,
@@ -174,13 +175,13 @@ export function ProgressModule() {
       let photoDropboxUrl = '';
       if (logFile) {
         thumbnailBase64 = await compressImageToBase64(logFile, 0.65);
-        if (getDropboxToken()) {
+        if (isDropboxConnected()) {
           const proj = projects.find((p) => p.id === logTarget.projectId);
-          const folder = buildProjectFolderPath(
-            proj?.code || 'OBRA',
-            logTarget.projectName,
-            '05_Reportes_Avances',
-          );
+          const baseFolder =
+            proj?.dropboxPath ||
+            buildProjectFolderPath(proj?.code || 'OBRA', logTarget.projectName);
+          const folder = `${baseFolder}/03_Avances_y_Fotos`.slice(0, 120);
+          await dropboxEnsureFolder(folder);
           const up = await dropboxUploadAndShare(
             `${folder}/${logTarget.folio}_${Date.now()}_${logFile.name.replace(/\s+/g, '_')}`,
             logFile,

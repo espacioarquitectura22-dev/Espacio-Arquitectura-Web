@@ -168,9 +168,29 @@ export interface ProjectDoc {
   plannedProgress: number;
   realProgress: number;
   coverPhotoBase64?: string;
+  dropboxPath?: string;
   memberEmails: string[];
   visibleToEmails: string[];
   createdAt?: TimestampLike;
+  updatedAt?: TimestampLike;
+}
+
+export interface DropboxAttachment {
+  name: string;
+  dropboxPath: string;
+  dropboxUrl?: string;
+  uploadedAt: string;
+  uploadedByEmail: string;
+}
+
+export interface BackupMetadataDoc {
+  lastBackupAt: string;
+  lastBackupPath: string;
+  lastBackupByEmail: string;
+  trigger?: 'manual' | 'auto';
+  totalDocuments: number;
+  collectionCounts: Record<string, number>;
+  errors?: string[];
   updatedAt?: TimestampLike;
 }
 
@@ -234,6 +254,7 @@ export interface RequisitionDoc {
   primaryResponsibleEmail?: string;
   primaryResponsibleName?: string;
   cancellationReason?: string;
+  attachments?: DropboxAttachment[];
   visibleToEmails: string[];
   createdAt?: TimestampLike;
   updatedAt?: TimestampLike;
@@ -280,6 +301,7 @@ export interface PurchaseDoc {
   distributions: PurchaseDistribution[];
   receiptDropboxUrl?: string;
   receiptDropboxPath?: string;
+  attachments?: DropboxAttachment[];
   notes?: string;
   cancellationReason?: string;
   createdByEmail?: string;
@@ -311,6 +333,7 @@ export interface AccountPayableDoc {
   status: 'PENDIENTE' | 'PAGO_PARCIAL' | 'VENCIDO' | 'LIQUIDADO' | 'CANCELADA';
   invoiceFolio?: string;
   payments: PayablePayment[];
+  attachments?: DropboxAttachment[];
   notes?: string;
   cancellationReason?: string;
   visibleToEmails: string[];
@@ -338,6 +361,7 @@ export interface WorkerDoc {
   emergencyContactName?: string;
   emergencyContactPhone?: string;
   emergencyContactRelation?: string;
+  attachments?: DropboxAttachment[];
   visibleToEmails: string[];
   createdAt?: TimestampLike;
   updatedAt?: TimestampLike;
@@ -405,6 +429,7 @@ export interface PayrollRecordDoc {
   totalToPayMxn: number;
   status: 'Por autorizar' | 'Autorizada' | 'Pagada';
   loanHistory?: LoanHistoryEntry[];
+  attachments?: DropboxAttachment[];
   notes?: string;
   visibleToEmails: string[];
   createdAt?: TimestampLike;
@@ -529,6 +554,7 @@ export interface ClientDoc {
   rfc?: string;
   address?: string;
   notes?: string;
+  attachments?: DropboxAttachment[];
   adminAccessEmails: string[];
   createdAt?: TimestampLike;
   updatedAt?: TimestampLike;
@@ -545,6 +571,7 @@ export interface SupplierDoc {
   creditDays?: number;
   paymentTerms?: string;
   notes?: string;
+  attachments?: DropboxAttachment[];
   visibleToEmails: string[];
   createdAt?: TimestampLike;
   updatedAt?: TimestampLike;

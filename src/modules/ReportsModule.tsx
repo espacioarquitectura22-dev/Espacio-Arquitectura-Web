@@ -8,7 +8,7 @@ import { getCached } from '@/src/services/firestoreCache';
 import { trackRead } from '@/src/services/quotaTracker';
 import { buildCsv, downloadTextFile } from '@/src/services/csvUtils';
 import { extractFirestoreError, todayIso } from '@/src/services/firestoreHelpers';
-import { DROPBOX_ROOT, dropboxUploadAndShare, getDropboxToken } from '@/src/services/dropbox';
+import { DROPBOX_ROOT, dropboxEnsureFolder, dropboxUploadAndShare, isDropboxConnected } from '@/src/services/dropbox';
 import { ModuleHeader } from '@/src/components/ui/Primitives';
 
 interface ReportDefinition {
@@ -106,10 +106,11 @@ export function ReportsModule() {
       const filename = `EA_${rep.id}_${todayIso()}.csv`;
 
       if (uploadToDropbox) {
-        if (!getDropboxToken()) {
+        if (!isDropboxConnected()) {
           toast('Conecta Dropbox primero para guardar copias en la nube.', 'info');
           return;
         }
+        await dropboxEnsureFolder(`${DROPBOX_ROOT}/06_Reportes_y_Exportaciones`);
         await dropboxUploadAndShare(
           `${DROPBOX_ROOT}/06_Reportes_y_Exportaciones/${filename}`,
           csv,

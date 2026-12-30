@@ -11,7 +11,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { Plus, Phone, Edit3, CheckCircle2, BadgeDollarSign } from 'lucide-react';
+import { Plus, Phone, Edit3, CheckCircle2, BadgeDollarSign, Paperclip } from 'lucide-react';
 import { useAuth } from '@/src/context/AuthContext';
 import { useToast } from '@/src/context/ToastContext';
 import { getDb } from '@/src/services/firebase';
@@ -26,6 +26,14 @@ import {
   todayIso,
 } from '@/src/services/firestoreHelpers';
 import {
+  buildEntityFolderPath,
+  buildSafeMonthFolder,
+  DROPBOX_ROOT,
+  isDropboxConnected,
+  uploadDropboxAttachment,
+} from '@/src/services/dropbox';
+import { AttachmentsPanel } from '@/src/components/ui/AttachmentsPanel';
+import {
   EmptyState,
   ErrorBanner,
   LoadingRows,
@@ -39,6 +47,7 @@ import type {
   AttendanceDayEntry,
   AttendanceDayStatus,
   AttendanceRecordDoc,
+  DropboxAttachment,
   ImssStatus,
   PayrollRecordDoc,
   PayType,
@@ -99,9 +108,13 @@ export function PersonnelModule() {
     emergencyContactPhone: '',
     emergencyContactRelation: '',
   });
+  const [workerAttachments, setWorkerAttachments] = useState<DropboxAttachment[]>([]);
+  const [workerPendingFiles, setWorkerPendingFiles] = useState<File[]>([]);
 
   // Payroll / Discount edit modal
   const [payModal, setPayModal] = useState<PayrollRecordDoc | null>(null);
+  const [payAttachments, setPayAttachments] = useState<DropboxAttachment[]>([]);
+  const [payFolderType, setPayFolderType] = useState<'Nominas_y_Descuentos' | 'Prestamos_Transferencias'>('Nominas_y_Descuentos');
   const [pForm, setPForm] = useState({
     overtimeHours: 0,
     overtimePayMxn: 0,
@@ -209,6 +222,8 @@ export function PersonnelModule() {
       emergencyContactPhone: '',
       emergencyContactRelation: '',
     });
+    setWorkerAttachments([]);
+    setWorkerPendingFiles([]);
     setWorkerModal(true);
   };
 
@@ -231,6 +246,8 @@ export function PersonnelModule() {
       emergencyContactPhone: w.emergencyContactPhone || '',
       emergencyContactRelation: w.emergencyContactRelation || '',
     });
+    setWorkerAttachments(w.attachments || []);
+    setWorkerPendingFiles([]);
     setWorkerModal(true);
   };
 
@@ -239,6 +256,22 @@ export function PersonnelModule() {
     try {
       const db = getDb();
       const visibleToEmails = mergeAdminEmails([email]);
+      const nextWorkerAttachments = [...workerAttachments];
+      if (!editingWorker && workerPendingFiles.length > 0) {
+        if (isDropboxConnected()) {
+          const wFolder = buildEntityFolderPath(
+            '05_Personal_y_Nomina/Altas_IMSS_Expedientes',
+            wForm.fullName.trim() || 'Trabajador',
+          );
+          for (const file of workerPendingFiles) {
+            const att = await uploadDropboxAttachment(wFolder, file, email);
+            nextWorkerAttachments.push(att);
+          }
+        } else {
+          toast('Trabajador guardado sin adjuntos porque Dropbox no está conectado.', 'info');
+        }
+      }
+
       const payload = stripUndefined({
         ...wForm,
         fullName: wForm.fullName.trim(),
@@ -253,6 +286,9 @@ export function PersonnelModule() {
         emergencyContactName: wForm.emergencyContactName.trim(),
         emergencyContactPhone: wForm.emergencyContactPhone.trim(),
         emergencyContactRelation: wForm.emergencyContactRelation.trim(),
+        ...(editingWorker || nextWorkerAttachments.length > 0
+          ? { attachments: nextWorkerAttachments }
+          : {}),
         visibleToEmails,
         ...(editingWorker ? {} : { createdAt: serverTimestamp() }),
         updatedAt: serverTimestamp(),
@@ -414,6 +450,12 @@ export function PersonnelModule() {
 
   const openPayrollEdit = (rec: PayrollRecordDoc) => {
     setPayModal(rec);
+    setPayAttachments(rec.attachments || []);
+    setPayFolderType(
+      Number(rec.newLoanThisWeekMxn || 0) > 0 || Number(rec.loansDeductionMxn || 0) > 0
+        ? 'Prestamos_Transferencias'
+        : 'Nominas_y_Descuentos',
+    );
     setPForm({
       overtimeHours: Number(rec.overtimeHours || 0),
       overtimePayMxn: Number(rec.overtimePayMxn || 0),
@@ -452,6 +494,7 @@ export function PersonnelModule() {
           loansDeductionMxn: Math.max(0, Number(pForm.loansDeductionMxn || 0)),
           otherDeductionsMxn: clampedOther,
           discountNotes: pForm.discountNotes.trim().slice(0, 500),
+          attachments: payAttachments,
           totalToPayMxn,
           updatedAt: serverTimestamp(),
         },
@@ -561,7 +604,15 @@ export function PersonnelModule() {
                 {workers.map((w) => (
                   <tr key={w.id} className="hover:bg-[#F7F7F7] dark:hover:bg-[#242424]">
                     <td className="ea-td">
-                      <div className="font-semibold">{w.fullName}</div>
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <span>{w.fullName}</span>
+                        {(w.attachments?.length || 0) > 0 && (
+                          <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-[#666666] dark:text-[#A3A3A3]">
+                            <Paperclip className="w-3 h-3" />
+                            {w.attachments?.length}
+                          </span>
+                        )}
+                      </div>
                       {w.phone ? (
                         <a
                           href={`tel:${w.phone}`}
@@ -718,7 +769,15 @@ export function PersonnelModule() {
                 {payroll.map((p) => (
                   <tr key={p.id} className="hover:bg-[#F7F7F7] dark:hover:bg-[#242424]">
                     <td className="ea-td">
-                      <div className="font-semibold">{p.workerName}</div>
+                      <div className="font-semibold flex items-center gap-1.5">
+                        <span>{p.workerName}</span>
+                        {(p.attachments?.length || 0) > 0 && (
+                          <span className="inline-flex items-center gap-0.5 font-mono text-[10px] text-[#666666] dark:text-[#A3A3A3]">
+                            <Paperclip className="w-3 h-3" />
+                            {p.attachments?.length}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[11px] font-mono text-[#7A7A7A]">
                         {p.weekStart} · {p.projectName}
                       </div>
@@ -945,6 +1004,20 @@ export function PersonnelModule() {
             </div>
           </div>
 
+          <AttachmentsPanel
+            label="Expediente digital (alta IMSS, INE, contrato, PDF, fotos)"
+            folderPath={buildEntityFolderPath(
+              '05_Personal_y_Nomina/Altas_IMSS_Expedientes',
+              wForm.fullName || 'Trabajador',
+            )}
+            uploadedByEmail={email}
+            attachments={workerAttachments}
+            onChange={setWorkerAttachments}
+            deferUpload={!editingWorker}
+            pendingFiles={workerPendingFiles}
+            onPendingFilesChange={setWorkerPendingFiles}
+          />
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setWorkerModal(false)} className="ea-btn-secondary">
               Cancelar
@@ -1058,6 +1131,32 @@ export function PersonnelModule() {
               />
             </div>
           </div>
+          <div className="space-y-2 border-t border-[#EAEAEA] dark:border-[#2A2A2A] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="ea-label !mb-0">Carpeta destino en Dropbox</label>
+              <select
+                className="ea-input sm:w-64"
+                value={payFolderType}
+                onChange={(e) =>
+                  setPayFolderType(
+                    e.target.value as 'Nominas_y_Descuentos' | 'Prestamos_Transferencias',
+                  )
+                }
+              >
+                <option value="Nominas_y_Descuentos">Nóminas y Descuentos</option>
+                <option value="Prestamos_Transferencias">Préstamos y Transferencias</option>
+              </select>
+            </div>
+            <AttachmentsPanel
+              compact
+              label="Comprobantes de nómina / préstamo / transferencia"
+              folderPath={`${DROPBOX_ROOT}/05_Personal_y_Nomina/${payFolderType}/${buildSafeMonthFolder()}`}
+              uploadedByEmail={email}
+              attachments={payAttachments}
+              onChange={setPayAttachments}
+            />
+          </div>
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setPayModal(null)} className="ea-btn-secondary">
               Cancelar

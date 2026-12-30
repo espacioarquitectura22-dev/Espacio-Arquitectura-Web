@@ -27,7 +27,8 @@ import type { NavSectionId } from '@/src/types/ea';
 import { useAuth } from '@/src/context/AuthContext';
 import { useTheme } from '@/src/context/ThemeContext';
 import { subscribeQuota, type QuotaStats } from '@/src/services/quotaTracker';
-import { getDropboxToken } from '@/src/services/dropbox';
+import { isDropboxConnected, subscribeDropboxStatus } from '@/src/services/dropbox';
+import { maybeRunAutoBackup } from '@/src/services/dropboxBackup';
 import { BrandLockup } from '@/src/components/ui/BrandMark';
 
 interface NavGroup {
@@ -90,23 +91,30 @@ export function AppShell({
   onNavigate: (section: NavSectionId) => void;
   children: ReactNode;
 }) {
-  const { userDoc, roleDoc, email, logout } = useAuth();
+  const { userDoc, roleDoc, email, isRootAdmin, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [collapsed, setCollapsed] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [quota, setQuota] = useState<QuotaStats>({ reads: 0, writes: 0, lastUpdated: Date.now() });
-  const [dropboxConnected, setDropboxConnected] = useState<boolean>(() => Boolean(getDropboxToken()));
+  const [dropboxConnected, setDropboxConnected] = useState<boolean>(() => isDropboxConnected());
 
   useEffect(() => {
     return subscribeQuota(setQuota);
   }, []);
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setDropboxConnected(Boolean(getDropboxToken()));
-    }, 3000);
-    return () => window.clearInterval(id);
+    return subscribeDropboxStatus(setDropboxConnected);
   }, []);
+
+  useEffect(() => {
+    const canAdmin = Boolean(isRootAdmin || roleDoc?.canAdmin);
+    if (!dropboxConnected || !canAdmin || !email) return;
+    void maybeRunAutoBackup({
+      email,
+      actorName: userDoc?.fullName,
+      canAdmin,
+    });
+  }, [dropboxConnected, email, isRootAdmin, roleDoc?.canAdmin, userDoc?.fullName]);
 
   const handleSelect = (id: NavSectionId) => {
     onNavigate(id);

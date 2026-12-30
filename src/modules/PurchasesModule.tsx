@@ -13,7 +13,7 @@ import {
   type DocumentData,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
-import { Plus, CheckCircle2, Ban, Upload, ExternalLink } from 'lucide-react';
+import { Plus, CheckCircle2, Ban, ExternalLink, Paperclip } from 'lucide-react';
 import { useAuth } from '@/src/context/AuthContext';
 import { useToast } from '@/src/context/ToastContext';
 import { getDb } from '@/src/services/firebase';
@@ -28,7 +28,13 @@ import {
   stripUndefined,
   todayIso,
 } from '@/src/services/firestoreHelpers';
-import { DROPBOX_ROOT, dropboxUploadAndShare, getDropboxToken } from '@/src/services/dropbox';
+import {
+  buildProjectFolderPath,
+  DROPBOX_ROOT,
+  isDropboxConnected,
+  uploadDropboxAttachment,
+} from '@/src/services/dropbox';
+import { AttachmentsPanel } from '@/src/components/ui/AttachmentsPanel';
 import {
   EmptyState,
   ErrorBanner,
@@ -39,7 +45,7 @@ import {
   StatusText,
   statusToneFor,
 } from '@/src/components/ui/Primitives';
-import type { PaymentMethod, ProjectDoc, PurchaseDoc } from '@/src/types/ea';
+import type { DropboxAttachment, PaymentMethod, ProjectDoc, PurchaseDoc } from '@/src/types/ea';
 
 const CACHE_KEY = 'purchases:list';
 const PAGE_SIZE = 30;
@@ -70,7 +76,7 @@ export function PurchasesModule() {
   // Modal alta
   const [modalOpen, setModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [form, setForm] = useState({
     purchaseDate: todayIso(),
     projectId: '',
@@ -83,6 +89,11 @@ export function PurchasesModule() {
     invoiceFolio: '',
     notes: '',
   });
+
+  // Modal adjuntos de compra existente
+  const [attachTarget, setAttachTarget] = useState<PurchaseDoc | null>(null);
+  const [attachDraft, setAttachDraft] = useState<DropboxAttachment[]>([]);
+  const [savingAttach, setSavingAttach] = useState(false);
 
   // Modal cancelar
   const [cancelItem, setCancelItem] = useState<PurchaseDoc | null>(null);
@@ -172,14 +183,22 @@ export function PurchasesModule() {
 
       let receiptDropboxUrl = '';
       let receiptDropboxPath = '';
-      if (receiptFile && getDropboxToken()) {
-        const up = await dropboxUploadAndShare(
-          `${DROPBOX_ROOT}/02_Compras_y_Facturas/${folio}_${receiptFile.name.replace(/\s+/g, '_')}`,
-          receiptFile,
-          'add',
-        );
-        receiptDropboxUrl = up.url;
-        receiptDropboxPath = up.path;
+      const attachments: DropboxAttachment[] = [];
+      const targetFolder = proj
+        ? `${proj.dropboxPath || buildProjectFolderPath(proj.code, proj.name)}/02_Compras_y_Comprobantes`
+        : `${DROPBOX_ROOT}/02_Compras_y_Facturas`;
+
+      if (pendingFiles.length > 0) {
+        if (isDropboxConnected()) {
+          for (const file of pendingFiles) {
+            const att = await uploadDropboxAttachment(targetFolder, file, email, folio);
+            attachments.push(att);
+          }
+          receiptDropboxUrl = attachments[0]?.dropboxUrl || '';
+          receiptDropboxPath = attachments[0]?.dropboxPath || '';
+        } else {
+          toast('Compra guardada sin comprobantes porque Dropbox no está conectado.', 'info');
+        }
       }
 
       const visibleToEmails = mergeAdminEmails([email, ...(proj?.memberEmails || [])]);
@@ -206,6 +225,7 @@ export function PurchasesModule() {
             },
           ],
           ...(receiptDropboxUrl ? { receiptDropboxUrl, receiptDropboxPath } : {}),
+          ...(attachments.length > 0 ? { attachments } : {}),
           notes: form.notes.trim(),
           createdByEmail: email,
           visibleToEmails,
@@ -226,13 +246,40 @@ export function PurchasesModule() {
       invalidateCache(CACHE_KEY);
       invalidateCache('dashboard:');
       setModalOpen(false);
-      setReceiptFile(null);
+      setPendingFiles([]);
       toast(`Compra ${folio} registrada.`, 'success');
       await fetchData('force');
     } catch (err) {
       toast(extractFirestoreError(err), 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleSaveAttachments = async () => {
+    if (!attachTarget) return;
+    setSavingAttach(true);
+    try {
+      const first = attachDraft[0];
+      await setDoc(
+        doc(getDb(), 'purchases', attachTarget.id),
+        stripUndefined({
+          attachments: attachDraft,
+          ...(first?.dropboxUrl ? { receiptDropboxUrl: first.dropboxUrl } : {}),
+          ...(first?.dropboxPath ? { receiptDropboxPath: first.dropboxPath } : {}),
+          updatedAt: serverTimestamp(),
+        }),
+        { merge: true },
+      );
+      trackWrite(1);
+      invalidateCache(CACHE_KEY);
+      setAttachTarget(null);
+      toast('Adjuntos de la compra actualizados.', 'success');
+      await fetchData('force');
+    } catch (err) {
+      toast(extractFirestoreError(err), 'error');
+    } finally {
+      setSavingAttach(false);
     }
   };
 
@@ -338,6 +385,7 @@ export function PurchasesModule() {
                 invoiceFolio: '',
                 notes: '',
               });
+              setPendingFiles([]);
               setModalOpen(true);
             }}
             className="ea-btn-primary"
@@ -431,6 +479,20 @@ export function PurchasesModule() {
                       </div>
                     </td>
                     <td className="ea-td text-right whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachTarget(p);
+                          setAttachDraft(p.attachments || []);
+                        }}
+                        className="ea-btn-secondary !px-2 !py-1.5 mr-1 inline-flex items-center gap-1"
+                        title="Adjuntos en Dropbox"
+                      >
+                        <Paperclip className="w-3.5 h-3.5" />
+                        {(p.attachments?.length || 0) > 0 && (
+                          <span className="font-mono text-[10px]">{p.attachments?.length}</span>
+                        )}
+                      </button>
                       {p.receiptDropboxUrl && (
                         <a
                           href={p.receiptDropboxUrl}
@@ -614,19 +676,21 @@ export function PurchasesModule() {
             </div>
           </div>
 
-          <div>
-            <label className="ea-label">Comprobante PDF / XML (Dropbox)</label>
-            <label className="ea-btn-secondary cursor-pointer">
-              <Upload className="w-3.5 h-3.5" />
-              <span>{receiptFile ? receiptFile.name : 'Adjuntar archivo para Dropbox'}</span>
-              <input
-                type="file"
-                className="hidden"
-                accept=".pdf,.xml,.jpg,.jpeg,.png"
-                onChange={(e) => setReceiptFile(e.target.files?.[0] || null)}
-              />
-            </label>
-          </div>
+          <AttachmentsPanel
+            label="Comprobantes y facturas (PDF, XML, imágenes, Excel)"
+            folderPath={(() => {
+              const p = projects.find((item) => item.id === form.projectId);
+              return p
+                ? `${p.dropboxPath || buildProjectFolderPath(p.code, p.name)}/02_Compras_y_Comprobantes`
+                : `${DROPBOX_ROOT}/02_Compras_y_Facturas`;
+            })()}
+            uploadedByEmail={email}
+            attachments={[]}
+            onChange={() => {}}
+            deferUpload
+            pendingFiles={pendingFiles}
+            onPendingFilesChange={setPendingFiles}
+          />
 
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className="ea-btn-secondary">
@@ -706,6 +770,43 @@ export function PurchasesModule() {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(attachTarget)}
+        title={`Comprobantes y adjuntos · ${attachTarget?.folio || ''}`}
+        subtitle={`${attachTarget?.supplierName || ''} · ${attachTarget?.projectName || ''}`}
+        onClose={() => setAttachTarget(null)}
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          <AttachmentsPanel
+            label="Archivos en Dropbox"
+            folderPath={(() => {
+              const p = projects.find((item) => item.id === attachTarget?.projectId);
+              return p
+                ? `${p.dropboxPath || buildProjectFolderPath(p.code, p.name)}/02_Compras_y_Comprobantes`
+                : `${DROPBOX_ROOT}/02_Compras_y_Facturas`;
+            })()}
+            uploadedByEmail={email}
+            prefix={attachTarget?.folio}
+            attachments={attachDraft}
+            onChange={setAttachDraft}
+          />
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={() => setAttachTarget(null)} className="ea-btn-secondary">
+              Cerrar
+            </button>
+            <button
+              type="button"
+              onClick={handleSaveAttachments}
+              disabled={savingAttach}
+              className="ea-btn-primary"
+            >
+              {savingAttach ? 'Guardando…' : 'Guardar adjuntos'}
+            </button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

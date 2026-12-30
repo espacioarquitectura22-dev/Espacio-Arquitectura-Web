@@ -11,7 +11,7 @@ import {
   setDoc,
   where,
 } from 'firebase/firestore';
-import { Plus, Trash2, Edit3, PackageCheck, Ban } from 'lucide-react';
+import { Plus, Trash2, Edit3, PackageCheck, Ban, Paperclip } from 'lucide-react';
 import { useAuth } from '@/src/context/AuthContext';
 import { useToast } from '@/src/context/ToastContext';
 import { getDb } from '@/src/services/firebase';
@@ -26,6 +26,12 @@ import {
   todayIso,
 } from '@/src/services/firestoreHelpers';
 import {
+  buildProjectFolderPath,
+  isDropboxConnected,
+  uploadDropboxAttachment,
+} from '@/src/services/dropbox';
+import { AttachmentsPanel } from '@/src/components/ui/AttachmentsPanel';
+import {
   EmptyState,
   ErrorBanner,
   LoadingRows,
@@ -35,6 +41,7 @@ import {
   statusToneFor,
 } from '@/src/components/ui/Primitives';
 import type {
+  DropboxAttachment,
   ProjectDoc,
   RequisitionCategory,
   RequisitionDeliveryDoc,
@@ -88,6 +95,8 @@ export function RequisitionsModule() {
   const [items, setItems] = useState<RequisitionItem[]>([
     { concept: '', unit: 'pza', requestedQty: 1, deliveredQty: 0, category: 'Material' },
   ]);
+  const [attachments, setAttachments] = useState<DropboxAttachment[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [saving, setSaving] = useState(false);
 
   // Modal entregas
@@ -159,6 +168,8 @@ export function RequisitionsModule() {
     setItems([
       { concept: '', unit: 'pza', requestedQty: 1, deliveredQty: 0, category: 'Material' },
     ]);
+    setAttachments([]);
+    setPendingFiles([]);
     setModalOpen(true);
   };
 
@@ -179,6 +190,8 @@ export function RequisitionsModule() {
         category: i.category || 'Material',
       })),
     );
+    setAttachments(req.attachments || []);
+    setPendingFiles([]);
     setModalOpen(true);
   };
 
@@ -194,8 +207,19 @@ export function RequisitionsModule() {
       const db = getDb();
       const proj = projects.find((p) => p.id === projectId);
       const computedType = computeMixedType(validItems);
+      const targetFolder = `${
+        proj?.dropboxPath ||
+        buildProjectFolderPath(proj?.code || 'OFICINA', proj?.name || editing?.projectName || 'General')
+      }/01_Requisiciones`.slice(0, 140);
 
       if (editing) {
+        let nextAttachments = [...attachments];
+        if (pendingFiles.length > 0 && isDropboxConnected()) {
+          for (const file of pendingFiles) {
+            const att = await uploadDropboxAttachment(targetFolder, file, email, editing.folio);
+            nextAttachments.push(att);
+          }
+        }
         // Editar manteniendo intactos folio, status, requesterUid, requesterEmail y createdAt
         await setDoc(
           doc(db, 'requisitions', editing.id),
@@ -207,6 +231,7 @@ export function RequisitionsModule() {
             neededDate,
             notes: notes.trim(),
             items: validItems,
+            attachments: nextAttachments,
             primaryResponsibleEmail: responsibleEmail.trim().toLowerCase(),
             primaryResponsibleName: responsibleName.trim(),
             updatedAt: serverTimestamp(),
@@ -226,6 +251,17 @@ export function RequisitionsModule() {
         toast(`Requisición ${editing.folio} actualizada.`, 'success');
       } else {
         const [folio] = await reserveFolioSequence('requisition_counters', 'REQ', 1);
+        const uploadedAttachments: DropboxAttachment[] = [...attachments];
+        if (pendingFiles.length > 0) {
+          if (isDropboxConnected()) {
+            for (const file of pendingFiles) {
+              const att = await uploadDropboxAttachment(targetFolder, file, email, folio);
+              uploadedAttachments.push(att);
+            }
+          } else {
+            toast('Requisición guardada sin adjuntos porque Dropbox no está conectado.', 'info');
+          }
+        }
         const visibleToEmails = mergeAdminEmails([
           email,
           responsibleEmail,
@@ -243,6 +279,7 @@ export function RequisitionsModule() {
             neededDate,
             notes: notes.trim(),
             items: validItems,
+            ...(uploadedAttachments.length > 0 ? { attachments: uploadedAttachments } : {}),
             requesterUid: firebaseUser?.uid || '',
             requesterEmail: email,
             requesterName: userDoc?.fullName || email,
@@ -265,6 +302,7 @@ export function RequisitionsModule() {
         });
         toast(`Requisición ${folio} creada.`, 'success');
       }
+      setPendingFiles([]);
       setModalOpen(false);
     } catch (err) {
       toast(extractFirestoreError(err), 'error');
@@ -439,8 +477,16 @@ export function RequisitionsModule() {
                     </td>
                     <td className="ea-td">
                       <div className="font-semibold">{req.projectName}</div>
-                      <div className="text-[11px] font-mono text-[#7A7A7A] dark:text-[#8A8A8A]">
-                        Req. {req.neededDate} · {(req.items || []).length} partidas
+                      <div className="text-[11px] font-mono text-[#7A7A7A] dark:text-[#8A8A8A] flex items-center gap-2">
+                        <span>
+                          Req. {req.neededDate} · {(req.items || []).length} partidas
+                        </span>
+                        {(req.attachments?.length || 0) > 0 && (
+                          <span className="inline-flex items-center gap-0.5 text-[#1A1A1A] dark:text-[#E5E5E5]">
+                            <Paperclip className="w-3 h-3" />
+                            {req.attachments?.length}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="ea-td text-xs max-w-[200px] truncate">{req.type}</td>
@@ -658,6 +704,24 @@ export function RequisitionsModule() {
               onChange={(e) => setNotes(e.target.value)}
             />
           </div>
+
+          <AttachmentsPanel
+            label="Adjuntos de la requisición (cotizaciones, PDF, fotos, XML, Excel)"
+            folderPath={(() => {
+              const p = projects.find((item) => item.id === projectId);
+              const base =
+                p?.dropboxPath ||
+                buildProjectFolderPath(p?.code || 'OFICINA', p?.name || editing?.projectName || 'General');
+              return `${base}/01_Requisiciones`;
+            })()}
+            uploadedByEmail={email}
+            prefix={editing?.folio}
+            attachments={attachments}
+            onChange={setAttachments}
+            deferUpload={!editing}
+            pendingFiles={pendingFiles}
+            onPendingFilesChange={setPendingFiles}
+          />
 
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className="ea-btn-secondary">
